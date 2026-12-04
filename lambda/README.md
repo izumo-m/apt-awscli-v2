@@ -234,7 +234,7 @@ cargo audit
 ```
 
 `tools/audit.sh` runs this together with `npm audit` for `cloudflare/` and
-`pulumi/`, and `tools/update-and-release.sh` calls it on every release
+`pulumi/`, and `tools/release.sh` calls it on every release
 (report-only: findings do not block the release).
 
 If no `error:` or `warning:` lines are printed, no actionable advisories were found

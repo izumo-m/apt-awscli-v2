@@ -23,7 +23,7 @@ Running `pulumi up` creates the following AWS resources:
 - Node.js 18 or later
 - Docker (used for Lambda cross-compilation builds)
 - [cargo-make](https://github.com/sagiegurari/cargo-make) (`cargo install cargo-make`)
-- [cargo-audit](https://github.com/rustsec/rustsec/tree/main/cargo-audit) (`cargo install cargo-audit --locked`; required by `tools/update-and-release.sh`)
+- [cargo-audit](https://github.com/rustsec/rustsec/tree/main/cargo-audit) (`cargo install cargo-audit --locked`; required by `tools/release.sh`)
 - AWS credentials (permissions for S3 / SSM / IAM / Lambda / EventBridge operations)
 
 ## Required IAM Permissions
@@ -771,29 +771,23 @@ This project uses [Semantic Versioning](https://semver.org/) with a single versi
 
 ### Release Workflow
 
-1. **Bump version** (in the `develop` branch):
+Releases are made from `develop` with [`tools/release.sh`](../tools/README.md#releasesh)
+(or `tools/update-and-release.sh` to update dependencies first). It bumps the
+patch version when the current version is already tagged, deploys
+(`pulumi up` + invoke), merges `develop` into `main`, tags `vX.Y.Z`, and
+fast-forwards `develop`.
 
-   ```bash
-   cd pulumi
-   npm version patch   # or minor / major
-   ```
+For a **minor or major** release, bump the version yourself first; since the
+new version is not tagged yet, `release.sh` reuses it instead of bumping:
 
-   This updates `package.json` and `package-lock.json` without creating a git tag (configured via `.npmrc`).
-
-2. **Commit, push, and merge** to `main` via pull request.
-
-3. **Deploy**:
-
-   ```bash
-   pulumi up
-   ```
-
-4. **Tag the release** (after successful deploy):
-
-   ```bash
-   git tag vX.Y.Z
-   git push --tags
-   ```
+```bash
+cd pulumi
+npm version minor   # or major; updates package.json / package-lock.json, no git tag (.npmrc)
+cd ..
+git add pulumi/package.json pulumi/package-lock.json
+git commit -m "chore: bump version to X.Y.0"
+tools/release.sh
+```
 
 ## Redeploying After Lambda Source Updates
 

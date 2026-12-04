@@ -6,7 +6,7 @@ set -euo pipefail
 # chore commit per subproject that actually changed.
 #
 # Runs on develop with a clean tree. Does NOT bump the project version,
-# push, merge, or tag — that orchestration belongs to update-and-release.sh.
+# push, merge, or tag — that orchestration belongs to release.sh.
 #
 # Order: cloudflare -> pulumi -> lambda. lambda is last because its
 # musl bootstrap is rebuilt inside Docker during `pulumi up`; keeping it
