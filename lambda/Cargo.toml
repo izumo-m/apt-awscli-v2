@@ -52,7 +52,7 @@ md-5 = "0.11"
 
 # Utilities
 flate2 = "1"
-chrono = "0.4"
+jiff = { version = "1", default-features = false, features = ["std"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "env-filter"] }
 anyhow = "1"

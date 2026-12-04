@@ -4,8 +4,8 @@ use std::path::Path;
 
 use anyhow::Result;
 use apt_awscli_v2_lambda::{builder, config, deploy, s3_sync, smp_builder, version};
-use chrono::Utc;
 use config::Package;
+use jiff::Timestamp;
 use lambda_runtime::{service_fn, Error, LambdaEvent, Runtime};
 use tracing::{info, Instrument};
 
@@ -85,7 +85,7 @@ async fn handler_inner(event: LambdaEvent<serde_json::Value>) -> Result<serde_js
         )
         .await?;
 
-        let release_date = Utc::now();
+        let release_date = Timestamp::now();
         let packages_with_dates: Vec<(Package, String, _)> = config
             .packages
             .iter()
@@ -133,7 +133,7 @@ async fn handler_inner(event: LambdaEvent<serde_json::Value>) -> Result<serde_js
 
     // 5. Build debs for each package × arch if needed
     let mut any_built = false;
-    let mut packages_with_dates: Vec<(Package, String, chrono::DateTime<Utc>)> = Vec::new();
+    let mut packages_with_dates: Vec<(Package, String, Timestamp)> = Vec::new();
 
     if let Some(result) = awscli_result {
         let (latest_version, released_at) = result?;

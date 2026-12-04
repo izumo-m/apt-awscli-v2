@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use aws_sdk_s3::Client as S3Client;
 use aws_sdk_ssm::Client as SsmClient;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use tracing::info;
 
 use crate::config::{Config, Package};
@@ -17,7 +17,7 @@ pub async fn deploy_all(
     config: &Config,
     s3_client: &S3Client,
     ssm_client: &SsmClient,
-    packages_with_dates: &[(Package, String, DateTime<Utc>)],
+    packages_with_dates: &[(Package, String, Timestamp)],
 ) -> Result<()> {
     let repo_dir = config.repo_dir();
 
@@ -83,7 +83,7 @@ pub async fn deploy_all(
             .iter()
             .map(|(_, _, date)| *date)
             .max()
-            .unwrap_or_else(Utc::now);
+            .unwrap_or_else(Timestamp::now);
 
         info!("Generating Release file for stable...");
         apt_index::generate_release(
