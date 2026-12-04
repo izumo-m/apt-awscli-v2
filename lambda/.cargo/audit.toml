@@ -16,4 +16,29 @@ ignore = [
     # Re-evaluate when the `rsa` crate ships a fix or when an alternative
     # OpenPGP crate is adopted.
     "RUSTSEC-2023-0071",
+
+    # RUSTSEC-2026-0387: timing variability in `crypto-bigint` 0.5
+    #
+    # Pulled in via `pgp` (0.21.1, latest as of 2026-12) -> `cx448` /
+    # `elliptic-curve`, i.e. only the Ed448/X448 and NIST ECDSA code paths.
+    # The repository signing key is ed25519 (curve25519-dalek), so these paths
+    # never touch secret material here. Signing also runs inside Lambda with no
+    # attacker-observable timing channel.
+    #
+    # Re-evaluate when `pgp` moves to `crypto-bigint` >= 0.7.6, or if the
+    # signing key is changed to Ed448 or an ECDSA (NIST) key.
+    "RUSTSEC-2026-0387",
+
+    # RUSTSEC-2026-0620: AVX-512 backend bug in `curve25519-dalek` 4.1.3
+    #
+    # Pulled in via `pgp` -> `ed25519-dalek` / `x25519-dalek`. For 4.0.0-4.1.3
+    # the AVX-512 backend is used only when built with a *nightly* compiler on
+    # x86_64 (with avx512ifma/avx512vl at runtime). This Lambda is built with
+    # stable Rust (rust-toolchain.toml) and defaults to arm64, so the serial /
+    # AVX2 backends are used. The bug also needs an attacker-chosen point,
+    # whereas we only sign with our own key.
+    #
+    # Re-evaluate when `pgp` moves to `curve25519-dalek` >= 5.1.0, or if the
+    # build switches to a nightly toolchain.
+    "RUSTSEC-2026-0620",
 ]

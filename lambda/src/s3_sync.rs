@@ -272,9 +272,13 @@ pub async fn upload(
 
 /// Set a file's mtime to match an S3 object's last_modified timestamp.
 fn set_mtime(path: &Path, last_modified: &DateTime) -> Result<()> {
-    use filetime::FileTime;
-    let mtime = FileTime::from_unix_time(last_modified.secs(), last_modified.subsec_nanos());
-    filetime::set_file_mtime(path, mtime)
+    let mtime = SystemTime::try_from(*last_modified)
+        .with_context(|| format!("Invalid last_modified for {}", path.display()))?;
+    // Open for write: Windows needs FILE_WRITE_ATTRIBUTES to set file times.
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|f| f.set_modified(mtime))
         .with_context(|| format!("Failed to set mtime on {}", path.display()))
 }
 
@@ -385,5 +389,31 @@ fn make_key(relative: &str, prefix: Option<&str>) -> String {
     match prefix {
         Some(p) => format!("{p}/{relative}"),
         None => relative.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_mtime_applies_s3_timestamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        std::fs::write(&path, b"x").unwrap();
+
+        let ts = DateTime::from_secs_and_nanos(1_700_000_000, 123_000_000);
+        set_mtime(&path, &ts).unwrap();
+
+        let got = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(got, SystemTime::try_from(ts).unwrap());
+        assert_eq!(mtime_to_secs(got), 1_700_000_000);
+    }
+
+    #[test]
+    fn set_mtime_missing_file_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let ts = DateTime::from_secs(1_700_000_000);
+        assert!(set_mtime(&dir.path().join("missing"), &ts).is_err());
     }
 }

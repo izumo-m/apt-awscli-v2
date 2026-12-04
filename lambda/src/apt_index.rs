@@ -231,7 +231,7 @@ const RELEASE_TEMPLATE: &str = include_str!("../metadata/Release");
 pub fn generate_release(
     dists_dir: &str,
     archs: &[String],
-    date: chrono::DateTime<chrono::Utc>,
+    date: jiff::Timestamp,
     codename: &str,
     label: &str,
 ) -> Result<()> {
@@ -243,10 +243,9 @@ pub fn generate_release(
         .replace("${LABEL}", label);
 
     // Date field (RFC 2822 format, required by apt)
-    release.push_str(&format!(
-        "Date: {}\n",
-        date.format("%a, %d %b %Y %H:%M:%S UTC")
-    ));
+    let date_str = jiff::fmt::strtime::format("%a, %d %b %Y %H:%M:%S UTC", date)
+        .context("Failed to format Release date")?;
+    release.push_str(&format!("Date: {date_str}\n"));
 
     // Compute hashes for each architecture's Packages and Packages.gz
     let mut hash_entries_md5 = String::new();
@@ -306,6 +305,28 @@ mod tests {
     }
 
     #[test]
+    fn test_generate_release_date_format() {
+        // RFC 2822-style Date line expected by apt (zero-padded day, English names).
+        for (secs, expected) in [
+            (1_764_692_490, "Date: Tue, 02 Dec 2025 16:21:30 UTC\n"),
+            (1_741_136_645, "Date: Wed, 05 Mar 2025 01:04:05 UTC\n"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let dists_dir = dir.path().to_str().unwrap();
+            let binary_dir = format!("{dists_dir}/main/binary-amd64");
+            std::fs::create_dir_all(&binary_dir).unwrap();
+            std::fs::write(format!("{binary_dir}/Packages"), "p").unwrap();
+            std::fs::write(format!("{binary_dir}/Packages.gz"), "g").unwrap();
+
+            let date = jiff::Timestamp::from_second(secs).unwrap();
+            generate_release(dists_dir, &["amd64".to_string()], date, "stable", "L").unwrap();
+
+            let release = std::fs::read_to_string(format!("{dists_dir}/Release")).unwrap();
+            assert!(release.contains(expected), "{release}");
+        }
+    }
+
+    #[test]
     fn test_generate_release() {
         let dir = tempfile::tempdir().unwrap();
         let dists_dir = dir.path().to_str().unwrap();
@@ -317,7 +338,7 @@ mod tests {
         std::fs::write(format!("{binary_dir}/Packages.gz"), "compressed").unwrap();
 
         let archs = vec!["amd64".to_string()];
-        let date = chrono::Utc::now();
+        let date = jiff::Timestamp::now();
         generate_release(
             dists_dir,
             &archs,

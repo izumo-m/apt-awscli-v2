@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use regex::Regex;
 
 /// Fetch the latest AWS CLI v2 version from GitHub tags.
@@ -9,13 +9,13 @@ use regex::Regex;
 /// the HTML contains both the tag name and the release datetime in a single page,
 /// whereas the API would require multiple requests (tags + commits) to get the same
 /// information.
-pub async fn fetch_latest_version() -> Result<(String, DateTime<Utc>)> {
+pub async fn fetch_latest_version() -> Result<(String, Timestamp)> {
     let html = fetch_tags_html("https://github.com/aws/aws-cli/tags").await?;
     parse_latest_version(&html)
 }
 
 /// Parse the GitHub tags HTML and return the latest AWS CLI v2 version.
-fn parse_latest_version(html: &str) -> Result<(String, DateTime<Utc>)> {
+fn parse_latest_version(html: &str) -> Result<(String, Timestamp)> {
     let tag_re = Regex::new(r"/aws/aws-cli/releases/tag/([\w.+\-]+)")?;
     let v2_re = Regex::new(r"^2\.\d+\.\d+$")?;
     parse_github_tags(html, &tag_re, &v2_re, "No AWS CLI v2 version found")
@@ -25,13 +25,13 @@ fn parse_latest_version(html: &str) -> Result<(String, DateTime<Utc>)> {
 /// Returns the version string and the release datetime.
 ///
 /// See [`fetch_latest_version`] for why we scrape HTML instead of using the API.
-pub async fn fetch_session_manager_plugin_version() -> Result<(String, DateTime<Utc>)> {
+pub async fn fetch_session_manager_plugin_version() -> Result<(String, Timestamp)> {
     let html = fetch_tags_html("https://github.com/aws/session-manager-plugin/tags").await?;
     parse_session_manager_plugin_version(&html)
 }
 
 /// Parse the GitHub tags HTML and return the latest Session Manager Plugin version.
-fn parse_session_manager_plugin_version(html: &str) -> Result<(String, DateTime<Utc>)> {
+fn parse_session_manager_plugin_version(html: &str) -> Result<(String, Timestamp)> {
     let tag_re = Regex::new(r"/aws/session-manager-plugin/releases/tag/([\w.+\-]+)")?;
     let smp_re = Regex::new(r"^\d+\.\d+\.\d+\.\d+$")?;
     parse_github_tags(
@@ -74,7 +74,7 @@ fn parse_github_tags(
     tag_re: &Regex,
     version_filter: &Regex,
     not_found_msg: &str,
-) -> Result<(String, DateTime<Utc>)> {
+) -> Result<(String, Timestamp)> {
     let datetime_re = Regex::new(r#"datetime="([^"]+)""#)?;
 
     let mut entries: Vec<(usize, Token)> = Vec::new();
@@ -104,7 +104,7 @@ fn parse_github_tags(
             Token::Datetime(dt) => {
                 if let Some(tag) = current_tag.take() {
                     let released_at = dt
-                        .parse::<DateTime<Utc>>()
+                        .parse::<Timestamp>()
                         .with_context(|| format!("Failed to parse datetime: {dt}"))?;
                     return Ok((tag, released_at));
                 }
@@ -123,52 +123,78 @@ enum Token {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Duration;
+    use jiff::SignedDuration;
 
     /// Format a DateTime as the ISO 8601 string used in GitHub's HTML.
-    fn fmt(dt: DateTime<Utc>) -> String {
-        dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+    fn fmt(dt: Timestamp) -> String {
+        dt.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
     }
 
     /// Generate a minimal GitHub-like tags HTML snippet for the given repository path.
     /// Each entry is a (version, release_datetime) pair.
-    fn make_tags_html(repo: &str, entries: &[(&str, DateTime<Utc>)]) -> String {
+    fn make_tags_html(repo: &str, entries: &[(&str, Timestamp)]) -> String {
         let mut html = String::from("<html><body>\n");
         for (version, datetime) in entries {
-            let dt_str = fmt(*datetime);
-            html.push_str(&format!(
-                "<h2><a href=\"/{repo}/releases/tag/{version}\">{version}</a></h2>\n\
-                 <relative-time datetime=\"{dt_str}\">some date</relative-time>\n"
-            ));
+            html.push_str(&tag_entry_html(repo, version, &fmt(*datetime)));
         }
         html.push_str("</body></html>");
         html
     }
 
+    /// Like `make_tags_html` for a single entry, with the datetime attribute verbatim.
+    fn make_tags_html_raw(repo: &str, version: &str, datetime: &str) -> String {
+        format!(
+            "<html><body>\n{}</body></html>",
+            tag_entry_html(repo, version, datetime)
+        )
+    }
+
+    fn tag_entry_html(repo: &str, version: &str, datetime: &str) -> String {
+        format!(
+            "<h2><a href=\"/{repo}/releases/tag/{version}\">{version}</a></h2>\n\
+             <relative-time datetime=\"{datetime}\">some date</relative-time>\n"
+        )
+    }
+
     // --- AWS CLI tests ---
 
-    fn awscli_html(entries: &[(&str, DateTime<Utc>)]) -> String {
+    fn awscli_html(entries: &[(&str, Timestamp)]) -> String {
         make_tags_html("aws/aws-cli", entries)
     }
 
     #[test]
+    fn parses_github_datetime_exactly() {
+        let html = make_tags_html_raw("aws/aws-cli", "2.33.22", "2025-12-02T16:21:30Z");
+        let (ver, rel) = parse_latest_version(&html).unwrap();
+        assert_eq!(ver, "2.33.22");
+        assert_eq!(rel, Timestamp::from_second(1_764_692_490).unwrap());
+    }
+
+    #[test]
+    fn rejects_unparsable_datetime() {
+        let html = make_tags_html_raw("aws/aws-cli", "2.33.22", "not-a-date");
+        let err = parse_latest_version(&html).unwrap_err();
+        assert!(err.to_string().contains("not-a-date"), "{err}");
+    }
+
+    #[test]
     fn returns_latest_v2() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let html = awscli_html(&[
-            ("2.33.22", now - Duration::hours(1)),
-            ("2.33.21", now - Duration::hours(48)),
+            ("2.33.22", now - SignedDuration::from_hours(1)),
+            ("2.33.21", now - SignedDuration::from_hours(48)),
         ]);
         let (ver, rel) = parse_latest_version(&html).unwrap();
         assert_eq!(ver, "2.33.22");
-        assert_eq!(fmt(rel), fmt(now - Duration::hours(1)));
+        assert_eq!(fmt(rel), fmt(now - SignedDuration::from_hours(1)));
     }
 
     #[test]
     fn skips_1x_versions() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let html = awscli_html(&[
-            ("1.44.39", now - Duration::hours(48)),
-            ("2.33.21", now - Duration::hours(48)),
+            ("1.44.39", now - SignedDuration::from_hours(48)),
+            ("2.33.21", now - SignedDuration::from_hours(48)),
         ]);
         let (ver, _) = parse_latest_version(&html).unwrap();
         assert_eq!(ver, "2.33.21");
@@ -176,23 +202,23 @@ mod tests {
 
     #[test]
     fn interleaved_1x_and_2x() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let html = awscli_html(&[
-            ("2.33.22", now - Duration::hours(1)),
-            ("1.44.39", now - Duration::hours(1)),
-            ("2.33.21", now - Duration::hours(24)),
-            ("1.44.38", now - Duration::hours(24)),
+            ("2.33.22", now - SignedDuration::from_hours(1)),
+            ("1.44.39", now - SignedDuration::from_hours(1)),
+            ("2.33.21", now - SignedDuration::from_hours(24)),
+            ("1.44.38", now - SignedDuration::from_hours(24)),
         ]);
         let (ver, rel) = parse_latest_version(&html).unwrap();
         assert_eq!(ver, "2.33.22");
-        assert_eq!(fmt(rel), fmt(now - Duration::hours(1)));
+        assert_eq!(fmt(rel), fmt(now - SignedDuration::from_hours(1)));
     }
 
     #[test]
     fn only_1x_in_html_returns_err() {
         // A page containing only 1.x tags should not yield any 2.x result.
-        let now = Utc::now();
-        let html = awscli_html(&[("1.44.39", now - Duration::hours(72))]);
+        let now = Timestamp::now();
+        let html = awscli_html(&[("1.44.39", now - SignedDuration::from_hours(72))]);
         let result = parse_latest_version(&html);
         assert!(result.is_err(), "Should not return 1.x version");
     }
@@ -202,14 +228,14 @@ mod tests {
         // Hypothetical layout where a 1.x tag sits between a 2.x tag and the
         // next datetime. Without the "clear on non-matching tag" rule, that
         // datetime would be misattributed to 2.x.
-        let now = Utc::now();
+        let now = Timestamp::now();
         let html = format!(
             "<html><body>\n\
              <a href=\"/aws/aws-cli/releases/tag/2.33.22\">2.33.22</a>\n\
              <a href=\"/aws/aws-cli/releases/tag/1.44.39\">1.44.39</a>\n\
              <relative-time datetime=\"{}\">x</relative-time>\n\
              </body></html>",
-            fmt(now - Duration::hours(48))
+            fmt(now - SignedDuration::from_hours(48))
         );
         assert!(parse_latest_version(&html).is_err());
     }
@@ -217,10 +243,10 @@ mod tests {
     #[test]
     fn pre_release_2x_tag_is_skipped() {
         // A 2.x.y-pre tag must not be returned as a stable 2.x.y version.
-        let now = Utc::now();
+        let now = Timestamp::now();
         let html = awscli_html(&[
-            ("2.99.0-pre", now - Duration::hours(1)),
-            ("2.33.21", now - Duration::hours(48)),
+            ("2.99.0-pre", now - SignedDuration::from_hours(1)),
+            ("2.33.21", now - SignedDuration::from_hours(48)),
         ]);
         let (ver, _) = parse_latest_version(&html).unwrap();
         assert_eq!(ver, "2.33.21");
@@ -228,10 +254,10 @@ mod tests {
 
     #[test]
     fn no_2x_versions() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let html = awscli_html(&[
-            ("1.44.39", now - Duration::hours(48)),
-            ("1.44.38", now - Duration::hours(72)),
+            ("1.44.39", now - SignedDuration::from_hours(48)),
+            ("1.44.38", now - SignedDuration::from_hours(72)),
         ]);
         assert!(parse_latest_version(&html).is_err());
     }
@@ -243,20 +269,20 @@ mod tests {
 
     // --- Session Manager Plugin tests ---
 
-    fn smp_html(entries: &[(&str, DateTime<Utc>)]) -> String {
+    fn smp_html(entries: &[(&str, Timestamp)]) -> String {
         make_tags_html("aws/session-manager-plugin", entries)
     }
 
     #[test]
     fn smp_returns_latest() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let html = smp_html(&[
-            ("1.2.708.0", now - Duration::hours(1)),
-            ("1.2.707.0", now - Duration::hours(24)),
+            ("1.2.708.0", now - SignedDuration::from_hours(1)),
+            ("1.2.707.0", now - SignedDuration::from_hours(24)),
         ]);
         let (ver, rel) = parse_session_manager_plugin_version(&html).unwrap();
         assert_eq!(ver, "1.2.708.0");
-        assert_eq!(fmt(rel), fmt(now - Duration::hours(1)));
+        assert_eq!(fmt(rel), fmt(now - SignedDuration::from_hours(1)));
     }
 
     #[test]
