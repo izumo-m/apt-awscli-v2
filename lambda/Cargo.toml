@@ -35,8 +35,9 @@ aws-sdk-ssm = { version = "1", default-features = false, features = ["default-ht
 reqwest = { version = "0.13", default-features = false, features = ["stream", "blocking", "rustls"] }
 
 # Archive operations
-# The AWS CLI zip only uses deflate/stored; other codecs are not needed.
-zip = { version = "9", default-features = false, features = ["deflate"] }
+# The AWS CLI zip only uses deflate/stored and is only read: inflate via flate2
+# (zlib-rs); no other codecs and no zopfli (compression only).
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tar = "0.4"
 zstd = { version = "0.13", features = ["zstdmt"] }
 ar = "0.9"
