@@ -95,48 +95,7 @@ fn prepare_dist(dist_dir: &str, arch: &str) -> Result<()> {
     eprintln!("Extracting ...");
     let _ = std::fs::remove_dir_all(dist_dir);
     let opt_dir = format!("{dist_dir}/opt/awscli-v2");
-    std::fs::create_dir_all(&opt_dir)?;
-
-    let cursor = std::io::Cursor::new(&zip_data);
-    let mut archive = zip::ZipArchive::new(cursor)?;
-    let prefix = "aws/dist/";
-    for i in 0..archive.len() {
-        let mut file = archive.by_index(i)?;
-        let name = file.name().to_string();
-        if !name.starts_with(prefix) {
-            continue;
-        }
-        let relative = &name[prefix.len()..];
-        if relative.is_empty() {
-            continue;
-        }
-        let rel_path = Path::new(relative);
-        if rel_path.components().any(|c| {
-            !matches!(
-                c,
-                std::path::Component::Normal(_) | std::path::Component::CurDir
-            )
-        }) {
-            anyhow::bail!("Refusing zip entry with unsafe path: {name}");
-        }
-        let target = format!("{opt_dir}/{relative}");
-        if file.is_dir() {
-            std::fs::create_dir_all(&target)?;
-        } else {
-            if let Some(parent) = Path::new(&target).parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut outfile = std::fs::File::create(&target)?;
-            std::io::copy(&mut file, &mut outfile)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Some(mode) = file.unix_mode() {
-                    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode))?;
-                }
-            }
-        }
-    }
+    apt_awscli_v2_lambda::builder::extract_dist(&zip_data, &opt_dir)?;
 
     // DEBIAN directory
     let debian_dir = format!("{dist_dir}/DEBIAN");
