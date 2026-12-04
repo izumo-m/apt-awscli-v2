@@ -227,11 +227,15 @@ Check `Cargo.lock` against the [RustSec Advisory Database](https://rustsec.org/)
 
 ```bash
 # Install once
-cargo install cargo-audit
+cargo install cargo-audit --locked
 
 # Run audit
 cargo audit
 ```
+
+`tools/audit.sh` runs this together with `npm audit` for `cloudflare/` and
+`pulumi/`, and `tools/update-and-release.sh` calls it on every release
+(report-only: findings do not block the release).
 
 If no `error:` or `warning:` lines are printed, no actionable advisories were found
 (recent `cargo-audit` versions stop after the `Scanning Cargo.lock ...` line on a clean run).

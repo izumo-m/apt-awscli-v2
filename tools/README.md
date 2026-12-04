@@ -17,13 +17,16 @@ tools/update-and-release.sh --yes     # skip all confirmation prompts
 Steps:
 
 0. Check the required host tools are installed
-   (`git`, `node`, `npm`, `pulumi`, `cargo`, `cargo-make`, `docker`) and that
-   the Docker daemon is running.
+   (`git`, `node`, `npm`, `pulumi`, `cargo`, `cargo-make`, `cargo-audit`,
+   `docker`) and that the Docker daemon is running.
 1. Verify a clean tree; auto-switch from `main` to `develop` (any other branch
    is rejected); verify `develop` and `main` are in sync with `origin`, that
    Pulumi is logged in, and that a stack is selected in `pulumi/`.
 2. Prompt with the selected stack name (`Pulumi stack: <name>. Proceed? [y/N]`).
-3. Run `update-packages.sh` to bump deps and create per-subproject commits.
+3. Run `update-packages.sh` to bump deps and create per-subproject commits,
+   then `audit.sh` to check for known vulnerabilities. Audit findings are
+   **report-only**: the release continues and a warning is repeated at the
+   end, so an advisory without an upstream fix never blocks a release.
    If nothing changed and no release is pending, stop without releasing
    (returning to the branch you started on).
 4. Bump the patch version in `pulumi/package.json` (and `package-lock.json`),
@@ -60,6 +63,21 @@ package-manager update, runs a sanity check if anything changed
 commits the changed lockfiles/manifests as `chore(<project>): ...`.
 
 Exits 0 with `"No updates available."` if no subproject changed.
+
+## `audit.sh`
+
+Check dependencies for known vulnerabilities: `npm audit` in `cloudflare/`
+and `pulumi/`, `cargo audit` ([RustSec](https://rustsec.org/)) in `lambda/`.
+Requires `cargo-audit` (`cargo install cargo-audit --locked`); without it the
+Rust audit is skipped with a warning.
+
+```bash
+tools/audit.sh          # report findings + summary; always exits 0
+tools/audit.sh --strict # exit 1 if any audit reports findings or fails to run
+```
+
+Advisories that do not apply to this project are ignored in
+`lambda/.cargo/audit.toml` (see `lambda/README.md` → Security Audit).
 
 ## `tag-version.sh`
 

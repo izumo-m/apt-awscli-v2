@@ -2,12 +2,14 @@
 set -euo pipefail
 
 # Orchestrate a full maintenance release:
-#   0. Check required host tools (git/node/npm/pulumi/cargo/cargo-make/docker)
+#   0. Check required host tools (git/node/npm/pulumi/cargo/cargo-make/
+#      cargo-audit/docker)
 #      and that the docker daemon is running.
 #   1. Verify preconditions: clean tree, on develop (auto-switch from main),
 #      develop/main in sync with origin, pulumi logged in and a stack selected.
 #   2. Confirm the pulumi stack with the operator.
-#   3. Run tools/update-packages.sh to bump deps and commit per subproject.
+#   3. Run tools/update-packages.sh to bump deps and commit per subproject,
+#      then tools/audit.sh (report-only: findings never block the release).
 #      If nothing changed and no release is pending, stop (nothing to release).
 #   4. Bump the patch version in pulumi/package.json and commit.
 #   5. Push develop.
@@ -109,8 +111,8 @@ step "Checking required tools"
 # Host-side executables the release flow shells out to (directly or via the
 # helper scripts / pulumi program). The lambda bootstrap is cross-compiled
 # inside Docker via `cargo make`, so cargo-make and docker are required too.
-require_tools git node npm pulumi cargo cargo-make docker
-echo "Tools present: git node npm pulumi cargo cargo-make docker"
+require_tools git node npm pulumi cargo cargo-make cargo-audit docker
+echo "Tools present: git node npm pulumi cargo cargo-make cargo-audit docker"
 
 # Docker must be running: `pulumi up` builds the lambda bootstrap in a
 # container (lambda/Makefile.toml).
@@ -121,7 +123,7 @@ if ! docker info >/dev/null 2>&1; then
 fi
 
 # Helper scripts this orchestrator drives must exist and be executable.
-for helper in tools/update-packages.sh tools/tag-version.sh; do
+for helper in tools/update-packages.sh tools/audit.sh tools/tag-version.sh; do
     if [[ ! -x "$helper" ]]; then
         echo "Error: required helper not found or not executable: $helper" >&2
         exit 1
@@ -238,6 +240,23 @@ else
     updates_made=false
 fi
 
+# Vulnerability audit (report-only). An advisory without an upstream fix must
+# not block releases, so findings are only remembered and repeated at the end.
+step "Auditing dependencies (report-only)"
+if ./tools/audit.sh --strict; then
+    audit_clean=true
+else
+    audit_clean=false
+fi
+
+audit_reminder() {
+    if ! $audit_clean; then
+        echo
+        echo "WARNING: dependency audit reported findings (not blocking)."
+        echo "         Review the 'Auditing dependencies' output above, or re-run tools/audit.sh."
+    fi
+}
+
 # Detect a release left unfinished by an earlier run. If develop carries
 # commits that are not yet on main (e.g. a prior run committed the version
 # bump and pushed develop, but then failed at the deploy/merge/tag stage),
@@ -259,6 +278,7 @@ fi
 if ! $updates_made && ! $pending_release && ! $dry_run; then
     echo
     echo "No updates available and nothing pending. Nothing to release."
+    audit_reminder
     restore_start_branch
     exit 0
 fi
@@ -380,3 +400,4 @@ if $dry_run; then
 else
     echo "Release ${new_version} complete."
 fi
+audit_reminder

@@ -23,6 +23,7 @@ Running `pulumi up` creates the following AWS resources:
 - Node.js 18 or later
 - Docker (used for Lambda cross-compilation builds)
 - [cargo-make](https://github.com/sagiegurari/cargo-make) (`cargo install cargo-make`)
+- [cargo-audit](https://github.com/rustsec/rustsec/tree/main/cargo-audit) (`cargo install cargo-audit --locked`; required by `tools/update-and-release.sh`)
 - AWS credentials (permissions for S3 / SSM / IAM / Lambda / EventBridge operations)
 
 ## Required IAM Permissions
