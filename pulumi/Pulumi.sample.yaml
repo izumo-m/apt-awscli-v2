@@ -40,7 +40,6 @@ config:
   # aptAwscliV2:cloudflareZoneId:    "<cloudflare zone id>"
   # aptAwscliV2:cloudflareSsmParam:  /custom/path/cloudflare    # Optional. SSM SecureString holding {"api_token":"..."} for Lambda cache purge. Defaults to /<resourcePrefix>/cloudflare.
   # aptAwscliV2:cloudflareCustomDomain:   apt-awscli-v2.example.com  # Opt-in. Pulumi creates a WorkersCustomDomain when set.
-  # aptAwscliV2:cloudflarePublicBaseUrl:  https://apt-awscli-v2.example.com  # Opt-in override. Defaults to https://${cloudflareCustomDomain}.
   #
   # Opt-in add-on (requires cloudflareEnabled): the Worker records one
   # Workers Analytics Engine data point per request (path, User-Agent,

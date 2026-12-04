@@ -1,7 +1,8 @@
 import * as path from "path";
 import * as pulumi from "@pulumi/pulumi";
 import * as aws from "@pulumi/aws";
-import { AppConfig, resolvePublicBaseUrl } from "./config";
+import { AppConfig } from "./config";
+import { deriveOriginUrl } from "./cloudflare";
 import { watchedFiles, computeSourceHash } from "./lambdaSource";
 import { checkAndBuild } from "./check-and-build";
 
@@ -63,15 +64,20 @@ export function createLambda(
     // Cloudflare integration: only the SSM parameter name and non-secret
     // identifiers are passed to the Lambda. The API token itself stays in
     // SSM SecureString and is never written to Pulumi state.
+    //
+    // The edge cache is keyed by the URL the Worker fetches (its
+    // ORIGIN_BASE_URL), not the public URL, so the Lambda purges by that
+    // origin. Derive it with the same function the Worker binding uses so the
+    // two can never drift apart. It carries the s3Uri prefix, which
+    // APT_AWSCLI_V2_S3_URL already exposes to the Lambda.
     if (cfg.cloudflareEnabled) {
-        const publicBaseUrl = resolvePublicBaseUrl(cfg);
-        if (!cfg.cloudflareSsmParam || !cfg.cloudflareZoneId || !publicBaseUrl) {
+        if (!cfg.cloudflareSsmParam || !cfg.cloudflareZoneId) {
             // Should be impossible after loadConfig validation; guard anyway.
             throw new Error("cloudflareEnabled=true but required fields are missing");
         }
         lambdaEnvVars.APT_AWSCLI_V2_CF_SSM_PARAM       = cfg.cloudflareSsmParam;
         lambdaEnvVars.APT_AWSCLI_V2_CF_ZONE_ID         = cfg.cloudflareZoneId;
-        lambdaEnvVars.APT_AWSCLI_V2_CF_PUBLIC_BASE_URL = publicBaseUrl;
+        lambdaEnvVars.APT_AWSCLI_V2_CF_ORIGIN_BASE_URL = deriveOriginUrl(cfg.s3Uri);
     }
 
     // ─── Lambda Function ──────────────────────────────────────────────────────

@@ -480,7 +480,7 @@ npm test
 
 They cover the helpers that are easy to exercise in isolation
 (`parseS3Uri`, `deriveOriginUrl`, `validateAptArches`, `validateAptPackages`,
-`validateLambdaArch`, `resolvePublicBaseUrl`, `resolveAnalyticsDataset`).
+`validateLambdaArch`, `resolveAnalyticsDataset`).
 Pulumi resource construction is not unit-tested — `pulumi preview` against a
 dev stack is the integration test for that path.
 
@@ -522,7 +522,6 @@ npm test
 | `aptAwscliV2:cloudflareZoneId` | conditional | — | Cloudflare zone ID. **Required** when `cloudflareEnabled=true` |
 | `aptAwscliV2:cloudflareSsmParam` | | `/<resourcePrefix>/cloudflare` | SSM SecureString parameter name holding `{"api_token":"..."}` for Lambda cache purge. Override only when sharing parameters across stacks |
 | `aptAwscliV2:cloudflareCustomDomain` | | Disabled | Opt-in. Hostname (e.g. `apt-awscli-v2.example.com`). When set, Pulumi binds a `WorkersCustomDomain` and DNS/SSL are auto-managed by Cloudflare |
-| `aptAwscliV2:cloudflarePublicBaseUrl` | | Derived | Opt-in override for the URL Lambda uses to build purge URLs. Defaults to `https://${cloudflareCustomDomain}` |
 | `aptAwscliV2:cloudflareAnalyticsEnabled` | | `false` | Opt-in add-on. When `true` (and `cloudflareEnabled=true`), the Worker records request analytics to Workers Analytics Engine. See [Request Analytics](#request-analytics-opt-in-add-on) |
 | `aptAwscliV2:cloudflareAnalyticsDataset` | | `<resourcePrefix>_requests` | Analytics Engine dataset name (letters, digits, `_`). The default replaces `-` with `_` (e.g. `apt_awscli_v2_requests`) |
 
@@ -601,9 +600,9 @@ See [Request Analytics](#request-analytics-opt-in-add-on).
 { "api_token": "<cloudflare api token with Cache Purge permission>" }
 ```
 
-Only the API token is in SSM. Non-secret identifiers (`zone_id`,
-`public_base_url`) come from Pulumi config and are passed to the Lambda
-as plain env vars.
+Only the API token is in SSM. Non-secret identifiers (the zone ID and the
+Worker's S3 origin URL, derived from `aptAwscliV2:s3Uri`) come from Pulumi
+config and are passed to the Lambda as plain env vars.
 
 ### Setup
 
@@ -643,7 +642,26 @@ as plain env vars.
    ```
 
 After this, every Lambda run that updates S3 will purge the corresponding
-URLs at the Cloudflare edge.
+objects at the Cloudflare edge.
+
+### How Purge Targets the Cache
+
+The Worker serves `https://<custom domain>/<path>` by fetching
+`<ORIGIN_BASE_URL>/<path>` (the S3 origin) with `cacheEverything`, so the
+edge cache entry belongs to the **S3 origin URL**, not the public URL.
+Purging the public URL does nothing. A single-file purge of the origin URL
+did not evict the entry either (checked against production on 2026-12-04),
+while purge by prefix did. The Lambda therefore sends each created, updated
+or deleted key as a purge-by-prefix entry `<bucket>.s3.amazonaws.com/<s3
+prefix>/<path>` (up to 100 per request; the Free plan allows 5 purge
+requests per minute per account).
+
+To check that a purge worked, request a file twice and look at
+`cf-cache-status`: the first response after the purge should be `MISS`.
+
+```bash
+curl -sI https://<custom domain>/dists/stable/InRelease | grep -i cf-cache-status
+```
 
 ### Failure Behavior
 
@@ -685,12 +703,13 @@ To clear cache for a specific path without waiting for the TTL:
 ```bash
 npm run cf-purge -- --prefix dists/
 npm run cf-purge -- --prefix pool/main/awscli-v2/
-npm run cf-purge -- --prefix '' --dry-run     # show what would be purged
+npm run cf-purge -- --prefix '' --dry-run     # show the prefix that would be purged
 npm run cf-purge -- --all                      # purge entire zone
 ```
 
-The tool lists matching S3 objects, converts each key to a public URL, and
-sends per-URL purge requests in batches of 30 (Cloudflare Free plan limit).
+The tool sends one purge-by-prefix entry for the S3 origin path
+(`<bucket>.s3.amazonaws.com/<s3 prefix>/<path>`), which also clears cached
+404 responses for objects that do not exist in S3.
 
 ### Request Analytics (Opt-in Add-on)
 

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
     AppConfig,
     resolveAnalyticsDataset,
-    resolvePublicBaseUrl,
     validateAptArches,
     validateAptPackages,
     validateLambdaArch,
@@ -79,50 +78,6 @@ describe("validateLambdaArch", () => {
 
     it("rejects unsupported arches", () => {
         expect(() => validateLambdaArch("ppc64")).toThrow(/Invalid lambdaArch/);
-    });
-});
-
-describe("resolvePublicBaseUrl", () => {
-    // Minimal AppConfig fragments — only the fields the function reads. Cast
-    // through Partial so we don't have to enumerate every unrelated field.
-    const make = (overrides: Partial<AppConfig>): AppConfig =>
-        ({ cloudflareEnabled: false, ...overrides } as AppConfig);
-
-    it("returns undefined when Cloudflare is disabled", () => {
-        expect(resolvePublicBaseUrl(make({ cloudflareEnabled: false }))).toBeUndefined();
-    });
-
-    it("returns the explicit publicBaseUrl when set", () => {
-        expect(resolvePublicBaseUrl(make({
-            cloudflareEnabled: true,
-            cloudflarePublicBaseUrl: "https://example.com",
-        }))).toBe("https://example.com");
-    });
-
-    it("strips trailing slashes from the explicit publicBaseUrl", () => {
-        expect(resolvePublicBaseUrl(make({
-            cloudflareEnabled: true,
-            cloudflarePublicBaseUrl: "https://example.com///",
-        }))).toBe("https://example.com");
-    });
-
-    it("derives from customDomain when publicBaseUrl is unset", () => {
-        expect(resolvePublicBaseUrl(make({
-            cloudflareEnabled: true,
-            cloudflareCustomDomain: "example.com",
-        }))).toBe("https://example.com");
-    });
-
-    it("prefers publicBaseUrl over customDomain when both are set", () => {
-        expect(resolvePublicBaseUrl(make({
-            cloudflareEnabled: true,
-            cloudflarePublicBaseUrl: "https://from-base.example",
-            cloudflareCustomDomain: "from-domain.example",
-        }))).toBe("https://from-base.example");
-    });
-
-    it("returns undefined when neither is set even though Cloudflare is enabled", () => {
-        expect(resolvePublicBaseUrl(make({ cloudflareEnabled: true }))).toBeUndefined();
     });
 });
 
