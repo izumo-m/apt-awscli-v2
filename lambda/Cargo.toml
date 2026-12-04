@@ -42,7 +42,7 @@ zstd = { version = "0.13", features = ["zstdmt"] }
 ar = "0.9"
 
 # GPG signing
-pgp = "0.19"
+pgp = "0.21"
 rand = "0.8"
 
 # Hashing

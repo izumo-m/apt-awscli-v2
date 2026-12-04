@@ -25,6 +25,11 @@ impl Signer {
             .parameter()
             .and_then(|p| p.value())
             .context("SSM parameter has no value")?;
+        Self::from_armored(pem)
+    }
+
+    /// Construct a Signer from an ASCII-armored private key
+    pub fn from_armored(pem: &str) -> Result<Self> {
         let (secret_key, _) =
             SignedSecretKey::from_string(pem).context("Failed to parse GPG private key")?;
         Ok(Self { secret_key })
