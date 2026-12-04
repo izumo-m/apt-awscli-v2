@@ -4,7 +4,12 @@
  * Manually invalidate Cloudflare edge cache for objects under a given path
  * prefix. Reads the API token from the SSM SecureString parameter
  * configured in `aptAwscliV2:cloudflareSsmParam`, plus the zone ID and
- * public base URL from Pulumi config (non-secret).
+ * aptAwscliV2:s3Uri from Pulumi config (non-secret).
+ *
+ * The edge cache is keyed by the S3 origin URL the Worker fetches, so this
+ * sends one purge-by-prefix entry `<origin host>/<repo prefix>/<path>`
+ * (single-file purge by URL does not evict those entries; see
+ * lambda/src/cloudflare.rs).
  *
  * Useful during development when the Lambda did not run (no S3 diff) but
  * the cache needs to be cleared anyway.
@@ -21,13 +26,8 @@ import {
     SSMClient,
     GetParameterCommand,
 } from "@aws-sdk/client-ssm";
-import {
-    S3Client,
-    ListObjectsV2Command,
-} from "@aws-sdk/client-s3";
+import { deriveOriginUrl } from "../src/cloudflare";
 import { addErrorContext, getCloudflareSsmParamName, getConfig, handleError } from "./preflight";
-
-const PURGE_BATCH_SIZE = 30;
 
 interface Args {
     prefix?: string;
@@ -69,25 +69,6 @@ function usage(): void {
     );
 }
 
-function parseS3Uri(uri: string): { bucket: string; prefix: string } {
-    const m = uri.match(/^s3:\/\/([^/]+)(?:\/(.*))?$/);
-    if (!m) throw new Error(`Invalid S3 URI: ${uri}`);
-    const bucket = m[1];
-    const prefix = (m[2] ?? "").replace(/\/+$/, "");
-    return { bucket, prefix };
-}
-
-function resolvePublicBaseUrl(): string {
-    const explicit = getConfig("aptAwscliV2:cloudflarePublicBaseUrl");
-    if (explicit) return explicit.replace(/\/+$/, "");
-    const customDomain = getConfig("aptAwscliV2:cloudflareCustomDomain");
-    if (customDomain) return `https://${customDomain}`;
-    throw new Error(
-        "Public base URL is not configured. Set either " +
-        "aptAwscliV2:cloudflarePublicBaseUrl or aptAwscliV2:cloudflareCustomDomain.",
-    );
-}
-
 async function loadApiToken(paramName: string): Promise<string> {
     const ssm = new SSMClient({});
     addErrorContext(ssm);
@@ -100,36 +81,6 @@ async function loadApiToken(paramName: string): Promise<string> {
     const obj = JSON.parse(value) as { api_token?: string };
     if (!obj.api_token) throw new Error(`SSM parameter ${paramName} is missing api_token`);
     return obj.api_token;
-}
-
-async function listKeys(bucket: string, fullPrefix: string): Promise<string[]> {
-    const s3 = new S3Client({});
-    addErrorContext(s3);
-
-    const keys: string[] = [];
-    let token: string | undefined;
-    do {
-        const resp = await s3.send(new ListObjectsV2Command({
-            Bucket:            bucket,
-            Prefix:            fullPrefix || undefined,
-            ContinuationToken: token,
-        }));
-        for (const obj of resp.Contents ?? []) {
-            if (obj.Key) keys.push(obj.Key);
-        }
-        token = resp.IsTruncated ? resp.NextContinuationToken : undefined;
-    } while (token);
-    return keys;
-}
-
-function keyToUrl(baseUrl: string, key: string, repoPrefix: string): string {
-    const base = baseUrl.replace(/\/+$/, "");
-    let relative = key;
-    if (repoPrefix) {
-        const p = `${repoPrefix.replace(/\/+$/, "")}/`;
-        if (key.startsWith(p)) relative = key.slice(p.length);
-    }
-    return `${base}/${relative}`;
 }
 
 async function purge(
@@ -171,10 +122,6 @@ async function main(): Promise<void> {
     }
     const s3Uri = getConfig("aptAwscliV2:s3Uri");
     if (!s3Uri) throw new Error("aptAwscliV2:s3Uri is not set in Pulumi config");
-    const { bucket, prefix: repoPrefix } = parseS3Uri(s3Uri);
-    const publicBaseUrl = resolvePublicBaseUrl();
-
-    const apiToken = await loadApiToken(ssmParam);
 
     if (args.all) {
         console.log(`Purging entire Cloudflare zone (${zoneId})`);
@@ -182,49 +129,22 @@ async function main(): Promise<void> {
             console.log(`[dry-run] would POST purge_everything: true`);
             return;
         }
-        await purge(apiToken, zoneId, { purge_everything: true });
+        await purge(await loadApiToken(ssmParam), zoneId, { purge_everything: true });
         console.log(`OK: zone ${zoneId} purged`);
         return;
     }
 
+    // Purge-by-prefix entries carry no scheme: <host>/<path>.
+    const originBase = deriveOriginUrl(s3Uri).replace(/^https?:\/\//, "");
     const userPrefix = (args.prefix ?? "").replace(/^\/+/, "");
-    const fullPrefix = repoPrefix
-        ? (userPrefix ? `${repoPrefix}/${userPrefix}` : `${repoPrefix}/`)
-        : userPrefix;
-
-    console.log(`Listing s3://${bucket}/${fullPrefix} ...`);
-    const keys = await listKeys(bucket, fullPrefix);
-    if (keys.length === 0) {
-        console.log("No objects found under that prefix; nothing to purge.");
-        return;
-    }
-    const urls = Array.from(new Set(keys.map(k => keyToUrl(publicBaseUrl, k, repoPrefix)))).sort();
-    console.log(`Found ${urls.length} URL(s) to purge.`);
+    const prefix = `${originBase}/${userPrefix}`;
 
     if (args.dryRun) {
-        for (const u of urls) console.log(`[dry-run] ${u}`);
+        console.log(`[dry-run] would purge prefix: ${prefix}`);
         return;
     }
-
-    let failed = 0;
-    for (let i = 0; i < urls.length; i += PURGE_BATCH_SIZE) {
-        const batch  = urls.slice(i, i + PURGE_BATCH_SIZE);
-        const batchN = Math.floor(i / PURGE_BATCH_SIZE) + 1;
-        const total  = Math.ceil(urls.length / PURGE_BATCH_SIZE);
-        try {
-            await purge(apiToken, zoneId, { files: batch });
-            console.log(`OK: batch ${batchN}/${total} (${batch.length} URLs)`);
-        } catch (e) {
-            failed++;
-            const msg = e instanceof Error ? e.message : String(e);
-            process.stderr.write(`FAIL: batch ${batchN}/${total}: ${msg}\n`);
-        }
-    }
-    if (failed > 0) {
-        process.stderr.write(`${failed} batch(es) failed.\n`);
-        process.exit(1);
-    }
-    console.log(`Done. Purged ${urls.length} URL(s).`);
+    await purge(await loadApiToken(ssmParam), zoneId, { prefixes: [prefix] });
+    console.log(`OK: purged prefix ${prefix}`);
 }
 
 main().catch(handleError);

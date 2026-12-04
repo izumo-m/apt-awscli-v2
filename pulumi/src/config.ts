@@ -90,9 +90,6 @@ export interface AppConfig {
     // Opt-in: when set, Pulumi creates a WorkersCustomDomain so the Worker
     // is reachable at https://<this-host>.
     cloudflareCustomDomain:   string | undefined;
-    // Opt-in override for the public base URL Lambda uses to construct
-    // purge URLs. If unset, derived as `https://${cloudflareCustomDomain}`.
-    cloudflarePublicBaseUrl:  string | undefined;
     // Opt-in add-on (aptAwscliV2:cloudflareAnalyticsEnabled): Workers
     // Analytics Engine dataset the Worker records requests into. Undefined
     // when the add-on (or Cloudflare itself) is disabled.
@@ -135,7 +132,6 @@ interface CloudflareConfig {
     cloudflareZoneId:           string | undefined;
     cloudflareSsmParam:         string | undefined;
     cloudflareCustomDomain:     string | undefined;
-    cloudflarePublicBaseUrl:    string | undefined;
     cloudflareAnalyticsDataset: string | undefined;
 }
 
@@ -145,7 +141,11 @@ function loadCloudflareConfig(config: pulumi.Config, resourcePrefix: string): Cl
     const zoneId           = config.get("cloudflareZoneId");
     const ssmParam         = config.get("cloudflareSsmParam");
     const customDomain     = config.get("cloudflareCustomDomain");
-    const publicBaseUrl    = config.get("cloudflarePublicBaseUrl");
+    // Retired: purges now target the Worker's S3 origin (see lambda.ts), so
+    // the public URL is no longer needed. Read only to warn about leftovers.
+    if (config.get("cloudflarePublicBaseUrl") !== undefined) {
+        pulumi.log.warn("aptAwscliV2:cloudflarePublicBaseUrl is no longer used; remove it from the stack config");
+    }
     const analyticsEnabled = config.getBoolean("cloudflareAnalyticsEnabled") ?? false;
     const analyticsDataset = config.get("cloudflareAnalyticsDataset");
 
@@ -156,7 +156,6 @@ function loadCloudflareConfig(config: pulumi.Config, resourcePrefix: string): Cl
             zoneId           ? "cloudflareZoneId"           : "",
             ssmParam         ? "cloudflareSsmParam"         : "",
             customDomain     ? "cloudflareCustomDomain"     : "",
-            publicBaseUrl    ? "cloudflarePublicBaseUrl"    : "",
             analyticsEnabled ? "cloudflareAnalyticsEnabled" : "",
             analyticsDataset ? "cloudflareAnalyticsDataset" : "",
         ].filter(s => s.length > 0);
@@ -171,7 +170,6 @@ function loadCloudflareConfig(config: pulumi.Config, resourcePrefix: string): Cl
             cloudflareZoneId:           undefined,
             cloudflareSsmParam:         undefined,
             cloudflareCustomDomain:     undefined,
-            cloudflarePublicBaseUrl:    undefined,
             cloudflareAnalyticsDataset: undefined,
         };
     }
@@ -186,22 +184,12 @@ function loadCloudflareConfig(config: pulumi.Config, resourcePrefix: string): Cl
     if (!accountId) throw new Error("cloudflareEnabled=true requires aptAwscliV2:cloudflareAccountId");
     if (!zoneId)    throw new Error("cloudflareEnabled=true requires aptAwscliV2:cloudflareZoneId");
 
-    // Lambda needs a public base URL to construct purge URLs.
-    // Provide either an explicit publicBaseUrl, or a customDomain to derive from.
-    if (!publicBaseUrl && !customDomain) {
-        throw new Error(
-            "cloudflareEnabled=true requires either aptAwscliV2:cloudflareCustomDomain " +
-            "or aptAwscliV2:cloudflarePublicBaseUrl so the Lambda knows which URLs to purge",
-        );
-    }
-
     return {
         cloudflareEnabled:          true,
         cloudflareAccountId:        accountId,
         cloudflareZoneId:           zoneId,
         cloudflareSsmParam:         ssmParam ?? `/${resourcePrefix}/cloudflare`,
         cloudflareCustomDomain:     customDomain,
-        cloudflarePublicBaseUrl:    publicBaseUrl,
         cloudflareAnalyticsDataset: analyticsEnabled
             ? resolveAnalyticsDataset(analyticsDataset, resourcePrefix)
             : undefined,
@@ -227,12 +215,4 @@ export function resolveAnalyticsDataset(explicit: string | undefined, resourcePr
         );
     }
     return name;
-}
-
-/** Resolve the public base URL Lambda will use to build purge URLs. */
-export function resolvePublicBaseUrl(cfg: AppConfig): string | undefined {
-    if (!cfg.cloudflareEnabled) return undefined;
-    if (cfg.cloudflarePublicBaseUrl) return cfg.cloudflarePublicBaseUrl.replace(/\/+$/, "");
-    if (cfg.cloudflareCustomDomain)  return `https://${cfg.cloudflareCustomDomain}`;
-    return undefined;
 }

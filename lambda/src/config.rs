@@ -60,9 +60,11 @@ pub struct Config {
     pub cf_ssm_param: Option<String>,
     /// Cloudflare zone ID (non-secret). Required when `cf_ssm_param` is set.
     pub cf_zone_id: Option<String>,
-    /// Public base URL fronting the APT repository (non-secret).
-    /// Required when `cf_ssm_param` is set; used to build purge URLs.
-    pub cf_public_base_url: Option<String>,
+    /// The Worker's ORIGIN_BASE_URL (S3 origin, e.g.
+    /// `https://<bucket>.s3.amazonaws.com/<prefix>`). Required when
+    /// `cf_ssm_param` is set: the edge cache is keyed by this origin URL, so
+    /// purge prefixes are built from it.
+    pub cf_origin_base_url: Option<String>,
 }
 
 impl Config {
@@ -135,7 +137,7 @@ impl Config {
 
         let cf_ssm_param = opt_env("APT_AWSCLI_V2_CF_SSM_PARAM");
         let cf_zone_id = opt_env("APT_AWSCLI_V2_CF_ZONE_ID");
-        let cf_public_base_url = opt_env("APT_AWSCLI_V2_CF_PUBLIC_BASE_URL");
+        let cf_origin_base_url = opt_env("APT_AWSCLI_V2_CF_ORIGIN_BASE_URL");
 
         Ok(Config {
             s3_bucket,
@@ -151,7 +153,7 @@ impl Config {
             zstd_level,
             cf_ssm_param,
             cf_zone_id,
-            cf_public_base_url,
+            cf_origin_base_url,
         })
     }
 

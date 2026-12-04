@@ -147,14 +147,14 @@ pub async fn deploy_all(
         let zone_id = config.cf_zone_id.clone().context(
             "APT_AWSCLI_V2_CF_ZONE_ID must be set when APT_AWSCLI_V2_CF_SSM_PARAM is set",
         )?;
-        let public_base_url = config.cf_public_base_url.clone().context(
-            "APT_AWSCLI_V2_CF_PUBLIC_BASE_URL must be set when APT_AWSCLI_V2_CF_SSM_PARAM is set",
+        let origin_base_url = config.cf_origin_base_url.clone().context(
+            "APT_AWSCLI_V2_CF_ORIGIN_BASE_URL must be set when APT_AWSCLI_V2_CF_SSM_PARAM is set",
         )?;
         let purger = crate::cloudflare::CloudflarePurger::from_ssm(
             ssm_client,
             param,
             zone_id,
-            public_base_url,
+            origin_base_url,
         )
         .await?;
         let mut keys = upload_result.uploaded;

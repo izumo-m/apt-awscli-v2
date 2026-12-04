@@ -6,13 +6,23 @@
 //! { "api_token": "..." }
 //! ```
 //!
-//! Non-secret identifiers (`zone_id`, `public_base_url`) come from Lambda
+//! Non-secret identifiers (`zone_id`, `origin_base_url`) come from Lambda
 //! environment variables set by Pulumi. This minimises both:
 //!   - the SSM blast radius (only the secret value lives there), and
 //!   - what flows through Pulumi state (no secret ever serialised).
 //!
-//! On the Cloudflare Free plan, per-URL purge is limited to 30 URLs per
-//! request, so `purge_keys` automatically batches.
+//! What gets purged: the Worker proxies `<public host>/<path>` with
+//! `fetch(<origin_base_url>/<path>, { cf: { cacheEverything: true } })`, so the
+//! edge cache holds the S3 origin URL, not the public URL. Purging the public
+//! URL has no effect, and in practice a single-file purge of the origin URL
+//! did not evict the entry either (verified 2026-12-04); purge by prefix
+//! (`<origin host>/<prefix>/<path>`, no scheme) does. Each changed key is sent
+//! as its own prefix, which matches that object exactly (plus any key that
+//! merely extends its name, which is harmless here).
+//!
+//! Prefix purge accepts up to 100 prefixes per request; on the Free plan the
+//! account is limited to 5 purge requests per minute, so batches are as large
+//! as allowed.
 
 use std::time::Duration;
 
@@ -21,7 +31,7 @@ use aws_sdk_ssm::Client as SsmClient;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
-const PURGE_BATCH_SIZE: usize = 30;
+const PURGE_BATCH_SIZE: usize = 100;
 const HTTP_TIMEOUT_SECS: u64 = 30;
 
 #[derive(Debug, Deserialize)]
@@ -32,13 +42,13 @@ struct SsmCredentials {
 pub struct CloudflarePurger {
     api_token: String,
     zone_id: String,
-    public_base_url: String,
+    origin_base_url: String,
     http: reqwest::Client,
 }
 
 #[derive(Serialize)]
 struct PurgeBody<'a> {
-    files: &'a [String],
+    prefixes: &'a [String],
 }
 
 #[derive(Deserialize)]
@@ -48,19 +58,19 @@ struct PurgeResponse {
 
 impl CloudflarePurger {
     /// Fetch the API token from SSM and construct a purger.
-    /// `zone_id` and `public_base_url` come from Lambda env vars
-    /// (non-secret identifiers set by Pulumi).
+    /// `zone_id` and `origin_base_url` (the Worker's ORIGIN_BASE_URL) come
+    /// from Lambda env vars set by Pulumi.
     pub async fn from_ssm(
         ssm_client: &SsmClient,
         ssm_param: &str,
         zone_id: String,
-        public_base_url: String,
+        origin_base_url: String,
     ) -> Result<Self> {
         if zone_id.is_empty() {
             anyhow::bail!("Cloudflare zone_id is empty");
         }
-        if public_base_url.is_empty() {
-            anyhow::bail!("Cloudflare public_base_url is empty");
+        if origin_base_url.is_empty() {
+            anyhow::bail!("Cloudflare origin_base_url is empty");
         }
 
         info!("Fetching Cloudflare API token from SSM: {ssm_param}");
@@ -87,38 +97,39 @@ impl CloudflarePurger {
         Ok(Self {
             api_token: creds.api_token,
             zone_id,
-            public_base_url,
+            origin_base_url,
             http,
         })
     }
 
-    /// Convert S3 keys to public URLs and purge them in batches of 30.
-    /// `s3_prefix` is stripped from each key before joining with `public_base_url`.
+    /// Convert S3 keys to origin purge prefixes and purge them in batches.
+    /// `s3_prefix` is stripped from each key before joining with
+    /// `origin_base_url` (which already ends with that prefix).
     pub async fn purge_keys(&self, keys: &[String], s3_prefix: Option<&str>) -> Result<()> {
-        let mut urls: Vec<String> = keys
+        let mut prefixes: Vec<String> = keys
             .iter()
-            .map(|k| key_to_url(&self.public_base_url, k, s3_prefix))
+            .map(|k| key_to_purge_prefix(&self.origin_base_url, k, s3_prefix))
             .collect();
-        urls.sort();
-        urls.dedup();
+        prefixes.sort();
+        prefixes.dedup();
 
-        if urls.is_empty() {
+        if prefixes.is_empty() {
             return Ok(());
         }
 
         info!(
-            "Purging {} URL(s) from Cloudflare in batches of {}",
-            urls.len(),
+            "Purging {} prefix(es) from Cloudflare in batches of {}",
+            prefixes.len(),
             PURGE_BATCH_SIZE
         );
-        for batch in urls.chunks(PURGE_BATCH_SIZE) {
+        for batch in prefixes.chunks(PURGE_BATCH_SIZE) {
             self.purge_batch(batch).await?;
         }
         Ok(())
     }
 
     async fn purge_batch(&self, batch: &[String]) -> Result<()> {
-        let body = serde_json::to_string(&PurgeBody { files: batch })
+        let body = serde_json::to_string(&PurgeBody { prefixes: batch })
             .context("Failed to serialize purge body")?;
         let url = format!(
             "https://api.cloudflare.com/client/v4/zones/{}/purge_cache",
@@ -143,14 +154,19 @@ impl CloudflarePurger {
         if !parsed.success {
             anyhow::bail!("Cloudflare purge returned success=false: {text}");
         }
-        info!("Cloudflare purge batch ok ({} URLs)", batch.len());
+        info!("Cloudflare purge batch ok ({} prefixes)", batch.len());
         Ok(())
     }
 }
 
-/// Strip `{s3_prefix}/` from `key` and join with `base` to form a public URL.
-fn key_to_url(base: &str, key: &str, s3_prefix: Option<&str>) -> String {
+/// Strip `{s3_prefix}/` from `key`, join with `base`, and drop the URL
+/// scheme: purge-by-prefix entries are `host/path` without `https://`.
+fn key_to_purge_prefix(base: &str, key: &str, s3_prefix: Option<&str>) -> String {
     let base = base.trim_end_matches('/');
+    let base = base
+        .strip_prefix("https://")
+        .or_else(|| base.strip_prefix("http://"))
+        .unwrap_or(base);
     let relative = match s3_prefix {
         Some(p) => {
             let trimmed = p.trim_end_matches('/');
@@ -170,53 +186,65 @@ fn key_to_url(base: &str, key: &str, s3_prefix: Option<&str>) -> String {
 mod tests {
     use super::*;
 
+    const ORIGIN: &str = "https://bucket.s3.amazonaws.com/apt";
+
     #[test]
-    fn key_to_url_strips_prefix() {
-        let url = key_to_url(
-            "https://example.com",
-            "apt/dists/stable/Release",
-            Some("apt"),
+    fn strips_prefix_and_scheme() {
+        let p = key_to_purge_prefix(ORIGIN, "apt/dists/stable/Release", Some("apt"));
+        assert_eq!(p, "bucket.s3.amazonaws.com/apt/dists/stable/Release");
+    }
+
+    #[test]
+    fn with_no_prefix() {
+        let p = key_to_purge_prefix(
+            "https://bucket.s3.amazonaws.com",
+            "dists/stable/Release",
+            None,
         );
-        assert_eq!(url, "https://example.com/dists/stable/Release");
+        assert_eq!(p, "bucket.s3.amazonaws.com/dists/stable/Release");
     }
 
     #[test]
-    fn key_to_url_with_no_prefix() {
-        let url = key_to_url("https://example.com", "dists/stable/Release", None);
-        assert_eq!(url, "https://example.com/dists/stable/Release");
-    }
-
-    #[test]
-    fn key_to_url_strips_trailing_slash_from_base() {
-        let url = key_to_url("https://example.com/", "dists/stable/Release", None);
-        assert_eq!(url, "https://example.com/dists/stable/Release");
-    }
-
-    #[test]
-    fn key_to_url_handles_prefix_with_trailing_slash() {
-        let url = key_to_url(
-            "https://example.com",
-            "apt/dists/stable/Release",
-            Some("apt/"),
+    fn strips_trailing_slash_from_base() {
+        let p = key_to_purge_prefix(
+            "https://bucket.s3.amazonaws.com/",
+            "dists/stable/Release",
+            None,
         );
-        assert_eq!(url, "https://example.com/dists/stable/Release");
+        assert_eq!(p, "bucket.s3.amazonaws.com/dists/stable/Release");
     }
 
     #[test]
-    fn key_to_url_unrelated_key_used_as_is() {
+    fn handles_prefix_with_trailing_slash() {
+        let p = key_to_purge_prefix(ORIGIN, "apt/dists/stable/Release", Some("apt/"));
+        assert_eq!(p, "bucket.s3.amazonaws.com/apt/dists/stable/Release");
+    }
+
+    #[test]
+    fn unrelated_key_used_as_is() {
         // Defensive: keys that don't start with the prefix are emitted as-is
         // rather than panicking.
-        let url = key_to_url("https://example.com", "other/file", Some("apt"));
-        assert_eq!(url, "https://example.com/other/file");
+        let p = key_to_purge_prefix(ORIGIN, "other/file", Some("apt"));
+        assert_eq!(p, "bucket.s3.amazonaws.com/apt/other/file");
     }
 
     #[test]
-    fn key_to_url_handles_nested_prefix() {
-        let url = key_to_url(
-            "https://example.com",
+    fn handles_nested_prefix() {
+        let p = key_to_purge_prefix(
+            "https://bucket.s3.amazonaws.com/deep/nested/apt",
             "deep/nested/apt/pool/main/x.deb",
             Some("deep/nested/apt"),
         );
-        assert_eq!(url, "https://example.com/pool/main/x.deb");
+        assert_eq!(p, "bucket.s3.amazonaws.com/deep/nested/apt/pool/main/x.deb");
+    }
+
+    #[test]
+    fn purge_body_uses_prefixes_field() {
+        let batch = vec!["bucket.s3.amazonaws.com/apt/dists/stable/InRelease".to_string()];
+        let body = serde_json::to_string(&PurgeBody { prefixes: &batch }).unwrap();
+        assert_eq!(
+            body,
+            r#"{"prefixes":["bucket.s3.amazonaws.com/apt/dists/stable/InRelease"]}"#
+        );
     }
 }
